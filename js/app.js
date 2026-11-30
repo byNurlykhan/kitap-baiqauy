@@ -1020,7 +1020,7 @@
 
     async function begin() {
       root.innerHTML = pill + '<div class="skeleton"></div>';
-      var r = await API.call('testStart', auth(), { retries: 4, timeout: 30000 });
+      var r = await API.call('testStart', auth(), { retries: 10, timeout: 30000 });
       if (!r || !r.ok) {
         if (r && r.code === 'TEST_EXPIRED') { load(); return; }
         retryState('Тест басталмады', r);
@@ -1170,7 +1170,7 @@
       var payload = auth();
       payload.attemptId = attemptId;
       payload.answers = answers;
-      var r = await API.call('testSubmit', payload, { retries: 8, timeout: 30000 });
+      var r = await API.call('testSubmit', payload, { retries: 12, timeout: 30000 });
       submitting = false;
       if (!r || !r.ok) {
         root.innerHTML = state('warn', 'alert', 'Жауаптар жіберілмеді', esc(API.errorText(r)) + ' Жауаптарыңыз телефонда сақталған.',
