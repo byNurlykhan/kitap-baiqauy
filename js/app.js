@@ -753,60 +753,248 @@
     API.Queue.onSync(function (su) { User.merge(su); });
   }
 
-  /* ================= Тест беті ================= */
+  /* ================= Тест беті =================
+     Ереже 4.1: сұрақтар мен нұсқалар әр адамға аралас ретпен беріледі, уақыт шектеулі, тест бір рет тапсырылады.
+     Не көрсету керегін сервер шешеді (testInfo). Дұрыс жауаптар браузерге келмейді — ұпайды сервер есептейді.
+     Жауаптар телефон жадында да сақталады: бет жаңарса немесе байланыс үзілсе, тест сол жерінен жалғасады. */
   function pageTest() {
     var root = $('#page');
     var pill = '<div class="step-pill reveal"><b>3/3</b><span>Тест</span></div>';
+    var T = null;          // ағымдағы тест: { attemptId, deadline, skew, questions, answers, idx, sandbox }
+    var timerId = null;
+    var submitting = false;
 
     function state(tone, ic, title, text, btnHtml) {
       return pill + '<section class="card state reveal"><div class="state-icon tone-' + tone + '">' + icon(ic) + '</div><h1>' + title + '</h1><p>' + text + '</p>' + (btnHtml || '') + '</section>';
     }
+    function homeBtn() { return '<a class="btn btn-secondary" href="./">' + icon('home') + '<span>Басты бетке</span></a>'; }
+    function auth() { var u = User.get(); return { pid: u.pid, sig: u.sig }; }
+    function ansKey(id) { return 'kb_ans_' + id; }
+    function retryState(title, r) {
+      root.innerHTML = state('warn', 'alert', title, esc(API.errorText(r)),
+        '<button type="button" class="btn btn-primary btn-xl" id="t-retry">' + icon('refresh') + '<span>Қайта байқау</span></button>');
+      $('#t-retry').addEventListener('click', load);
+    }
 
-    function render() {
-      var u = User.get();
-      var c = cfg();
-      if (u.testFinishedAt) {
+    async function load() {
+      root.innerHTML = pill + '<div class="skeleton"></div>';
+      var info = await API.call('testInfo', auth(), { retries: 3 });
+      if (!info || !info.ok) { retryState('Тест беті ашылмады', info); return; }
+
+      if (info.state === 'done') {
         root.innerHTML = state('ok', 'check', 'Сіз тестті тапсырдыңыз', 'Нәтижеңізді көре аласыз.',
           '<a class="btn btn-primary btn-xl" href="result.html">' + icon('award') + '<span>Нәтижемді көру</span></a>');
         return;
       }
-      if (c.readRequiredBeforeTest !== false && !u.readFinishedAt) {
+      if (info.state === 'need_read') {
         root.innerHTML = state('info', 'lock', 'Алдымен кітапты оқыңыз', 'Тест кітапты оқып бітірген соң ашылады.',
           '<a class="btn btn-primary btn-xl" href="book.html">' + icon('book') + '<span>Кітапқа өту</span></a>');
         return;
       }
-      if (!c.testOpen) {
-        root.innerHTML = state('warn', 'clock', 'Тест әзірге жабық', 'Ашылған кезде хабарлаймыз.',
-          '<a class="btn btn-secondary" href="./">' + icon('home') + '<span>Басты бетке</span></a>');
+      if (info.state === 'closed') {
+        root.innerHTML = state('warn', 'clock', 'Тест әзірге жабық', 'Ашылған кезде хабарлаймыз.', homeBtn());
         return;
       }
-      var once = (c.attempts || 1) <= 1 ? 'Тестті тек бір рет тапсыруға болады.' : 'Тестті ' + c.attempts + ' рет тапсыруға болады.';
-      root.innerHTML = state('accent', 'test', 'Тестке дайынсыз ба?',
-        'Тестте ' + esc(c.questionCount) + ' сұрақ бар. Берілетін уақыт: ' + esc(c.testDurationMin) + ' минут. ' + once,
-        '<button type="button" class="btn btn-primary btn-xl" id="start-test">' + icon('play') + '<span>Тестті бастау</span></button>');
-      $('#start-test').addEventListener('click', startTest);
-    }
+      if (info.state === 'no_questions') {
+        root.innerHTML = state('warn', 'clock', 'Тест сұрақтары әлі қосылмаған', 'Сәл кейінірек қайта кіріңіз.', homeBtn());
+        return;
+      }
+      if (info.state === 'expired') {
+        // Уақыты біткен, бірақ жіберілмеген тест: телефонда сақталған жауаптар жіберіледі
+        submit(info.attemptId, LS.get(ansKey(info.attemptId), []), true);
+        return;
+      }
+      if (info.state === 'in_progress') { begin(); return; }
 
-    /* ЕСКЕРТУ: тесттің ішкі бөлігі (сұрақтар, таймер, жауап жіберу) кейін бөлек жасалады.
-       Сол кезде осы функция серверден сұрақтарды алып, тест экранын ашады. */
-    function startTest() {
-      UI.modal({
-        icon: 'clock', tone: 'info',
-        title: 'Тест жақында басталады',
-        text: 'Сұрақтар дайындалып жатыр. Сәл кейінірек осы батырманы қайта басыңыз.',
-        buttons: [{ label: 'Түсінікті', value: true, icon: 'check' }]
+      var once = info.tester ? 'Сынақ режимінде тестті қайталап тапсыруға болады.'
+        : (info.attempts || 1) <= 1 ? 'Тестті тек бір рет тапсыруға болады.' : 'Тестті ' + info.attempts + ' рет тапсыруға болады.';
+      root.innerHTML = pill + (info.tester ? sandboxNote('Бұл тест техникалық тексеруге арналған: нәтижесі рейтингке және есепке кірмейді, қайта тапсыруға болады.') : '') +
+        '<section class="card test-intro reveal"><div class="state-icon tone-accent">' + icon('test') + '</div><h1>Тестке дайынсыз ба?</h1>' +
+        '<ul class="test-rules">' +
+        '<li>' + icon('list') + '<span><b>' + esc(info.questionCount) + ' сұрақ</b>, әрқайсысында 4 жауап нұсқасы бар. Біреуін таңдайсыз.</span></li>' +
+        '<li>' + icon('clock') + '<span>Уақыт: <b>' + esc(info.durationMin) + ' минут</b>. Уақыт біткенде тест өздігінен аяқталады.</span></li>' +
+        '<li>' + icon('check') + '<span>' + once + ' Ұпай тең болса, тестті тезірек аяқтаған адам жоғары тұрады.</span></li>' +
+        '<li>' + icon('lock') + '<span>Бастағаннан кейін уақыт тоқтамайды. Бет жабылып қалса, қайта кіріп, сол жерден жалғастырасыз.</span></li>' +
+        '</ul>' +
+        '<button type="button" class="btn btn-primary btn-xl" id="start-test">' + icon('play') + '<span>Тестті бастау</span></button></section>';
+      $('#start-test').addEventListener('click', async function () {
+        var yes = await UI.modal({
+          icon: 'clock', tone: 'accent', title: 'Тестті бастаймыз ба?',
+          text: 'Басқан сәттен бастап ' + info.durationMin + ' минут уақыт есептеле бастайды.',
+          buttons: [{ label: 'Иә, бастаймын', value: true, icon: 'play' }, { label: 'Жоқ, кейін', value: false, kind: 'btn-ghost', icon: 'x' }]
+        });
+        if (yes) begin();
       });
     }
 
-    root.innerHTML = pill + '<div class="skeleton"></div>';
+    function sandboxNote(text) {
+      return '<div class="alert alert-info test-sandbox reveal">' + icon('info') + '<span><b>Сынақ режимі.</b> ' + text + '</span></div>';
+    }
+
+    async function begin() {
+      root.innerHTML = pill + '<div class="skeleton"></div>';
+      var r = await API.call('testStart', auth(), { retries: 4, timeout: 30000 });
+      if (!r || !r.ok) {
+        if (r && r.code === 'TEST_EXPIRED') { load(); return; }
+        retryState('Тест басталмады', r);
+        return;
+      }
+      var saved = LS.get(ansKey(r.attemptId), null);
+      T = {
+        attemptId: r.attemptId, deadline: r.deadline, skew: r.serverNow - Date.now(), sandbox: !!r.sandbox,
+        questions: r.questions,
+        answers: Array.isArray(saved) && saved.length === r.questions.length ? saved : r.questions.map(function () { return null; }),
+        idx: 0
+      };
+      // Жалғасқан тестте бірінші жауап берілмеген сұрақтан бастаймыз
+      var firstEmpty = T.answers.indexOf(null);
+      T.idx = firstEmpty < 0 ? 0 : firstEmpty;
+      document.body.classList.add('test-running');
+      window.addEventListener('beforeunload', guard);
+      renderQ();
+      timerId = setInterval(tick, 1000);
+      if (r.resumed) UI.toast('Тест тоқтаған жерінен жалғасты.');
+    }
+
+    function guard(e) { if (T && !submitting) { e.preventDefault(); e.returnValue = ''; } }
+    function left() { return T ? T.deadline - (Date.now() + T.skew) : 0; }
+
+    function tick() {
+      if (!T) return;
+      var ms = Math.max(0, left());
+      var s = Math.ceil(ms / 1000);
+      var el = $('#t-timer');
+      if (el) {
+        el.textContent = Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+        var box = el.closest('.test-timer');
+        box.classList.toggle('warn', s <= 120 && s > 30);
+        box.classList.toggle('danger', s <= 30);
+      }
+      if (ms <= 0) {
+        clearInterval(timerId);
+        submit(T.attemptId, T.answers, true);
+      }
+    }
+
+    function answered() { return T.answers.filter(function (a) { return a !== null; }).length; }
+
+    function renderQ() {
+      var q = T.questions[T.idx];
+      var n = T.questions.length;
+      var last = T.idx === n - 1;
+      root.innerHTML =
+        '<div class="test-bar"><div class="test-progress"><span><b>' + (T.idx + 1) + '</b> / ' + n + ' сұрақ</span>' +
+        '<span class="test-answered">Жауап берілді: ' + answered() + '</span></div>' +
+        '<div class="test-timer" role="timer">' + icon('clock') + '<span id="t-timer">—</span></div></div>' +
+        '<div class="test-track" aria-hidden="true"><span style="width:' + Math.round(answered() / n * 100) + '%"></span></div>' +
+        (T.sandbox ? '<p class="test-sandbox-tag">' + icon('info') + '<span>Сынақ режимі</span></p>' : '') +
+        '<section class="card test-q"><p class="test-q-num">' + (T.idx + 1) + '-сұрақ</p>' +
+        '<h2 class="test-q-text">' + esc(q.text) + '</h2>' +
+        '<div class="test-opts" role="radiogroup" aria-label="Жауап нұсқалары">' + q.options.map(function (o, i) {
+          var on = T.answers[T.idx] === i;
+          return '<button type="button" class="test-opt' + (on ? ' on' : '') + '" role="radio" aria-checked="' + on + '" data-opt="' + i + '">' +
+            '<span class="test-opt-key">' + 'ABCD'.charAt(i) + '</span><span class="test-opt-text">' + esc(o) + '</span></button>';
+        }).join('') + '</div></section>' +
+        '<div class="test-nav">' +
+        '<button type="button" class="btn btn-secondary" id="t-prev"' + (T.idx === 0 ? ' disabled' : '') + '>' + icon('arrowleft') + '<span>Артқа</span></button>' +
+        (last
+          ? '<button type="button" class="btn btn-primary" id="t-finish">' + icon('check') + '<span>Аяқтау</span></button>'
+          : '<button type="button" class="btn btn-primary" id="t-next"><span>Келесі</span>' + icon('arrowright') + '</button>') +
+        '</div>' +
+        '<nav class="test-dots" aria-label="Сұрақтар">' + T.questions.map(function (x, i) {
+          return '<button type="button" class="test-dot' + (T.answers[i] !== null ? ' done' : '') + (i === T.idx ? ' cur' : '') + '" data-go="' + i + '" aria-label="' + (i + 1) + '-сұрақ">' + (i + 1) + '</button>';
+        }).join('') + '</nav>' +
+        (!last ? '<button type="button" class="btn btn-ghost test-finish-early" id="t-finish-early">' + icon('check') + '<span>Тестті аяқтау</span></button>' : '');
+
+      $$('.test-opt').forEach(function (b) {
+        b.addEventListener('click', function () {
+          if (!T) return;
+          T.answers[T.idx] = +b.getAttribute('data-opt');
+          LS.set(ansKey(T.attemptId), T.answers);
+          renderQ();
+          // Таңдаған соң келесі сұраққа өздігінен өтеміз (соңғысынан басқа)
+          if (T.idx < T.questions.length - 1) {
+            var at = T.idx;
+            setTimeout(function () { if (T && T.idx === at) { T.idx++; renderQ(); } }, 300);
+          }
+        });
+      });
+      $$('.test-dot').forEach(function (b) { b.addEventListener('click', function () { T.idx = +b.getAttribute('data-go'); renderQ(); }); });
+      var prev = $('#t-prev'); if (prev) prev.addEventListener('click', function () { if (T.idx > 0) { T.idx--; renderQ(); } });
+      var next = $('#t-next'); if (next) next.addEventListener('click', function () { T.idx++; renderQ(); });
+      ['#t-finish', '#t-finish-early'].forEach(function (id) { var b = $(id); if (b) b.addEventListener('click', confirmFinish); });
+      tick();
+    }
+
+    async function confirmFinish() {
+      var empty = T.questions.length - answered();
+      var yes = await UI.modal({
+        icon: empty ? 'alert' : 'check', tone: empty ? 'warn' : 'ok',
+        title: 'Тестті аяқтайсыз ба?',
+        text: (empty ? empty + ' сұраққа жауап берілмеген. ' : 'Барлық сұраққа жауап бердіңіз. ') + 'Аяқтағаннан кейін жауапты өзгерту мүмкін емес.',
+        buttons: [{ label: 'Иә, аяқтаймын', value: true, icon: 'check' }, { label: 'Жоқ, қайта қараймын', value: false, kind: 'btn-ghost', icon: 'arrowleft' }]
+      });
+      if (yes && T) submit(T.attemptId, T.answers, false);
+    }
+
+    async function submit(attemptId, answers, timeUp) {
+      if (submitting) return;
+      submitting = true;
+      clearInterval(timerId);
+      root.innerHTML = pill + '<section class="card state"><div class="state-icon tone-accent">' + icon('clock') + '</div>' +
+        '<h1>' + (timeUp ? 'Уақыт бітті' : 'Жауаптар жіберілуде') + '</h1><p>Нәтиже есептеліп жатыр. Бетті жаппаңыз.</p></section>';
+      var payload = auth();
+      payload.attemptId = attemptId;
+      payload.answers = answers;
+      var r = await API.call('testSubmit', payload, { retries: 8, timeout: 30000 });
+      submitting = false;
+      if (!r || !r.ok) {
+        root.innerHTML = state('warn', 'alert', 'Жауаптар жіберілмеді', esc(API.errorText(r)) + ' Жауаптарыңыз телефонда сақталған.',
+          '<button type="button" class="btn btn-primary btn-xl" id="t-resend">' + icon('refresh') + '<span>Қайта жіберу</span></button>');
+        $('#t-resend').addEventListener('click', function () { submit(attemptId, answers, timeUp); });
+        return;
+      }
+      window.removeEventListener('beforeunload', guard);
+      document.body.classList.remove('test-running');
+      LS.del(ansKey(attemptId));
+      T = null;
+      if (r.user) { User.merge(r.user); LS.set('kb_me_at', Date.now()); }
+      showResult(r);
+    }
+
+    function fmtDur(sec) {
+      sec = +sec || 0;
+      return Math.floor(sec / 60) + ' мин ' + (sec % 60) + ' сек';
+    }
+
+    function showResult(r) {
+      var review = '';
+      if (r.review && r.review.length) {
+        review = '<section class="card mt reveal"><h3>Жауаптарды талдау</h3><p class="muted">Бұл бөлім тек сынақ режимінде көрінеді. Қатысушыларға дұрыс жауаптар көрсетілмейді.</p><ol class="test-review">' +
+          r.review.map(function (x) {
+            return '<li class="' + (x.ok ? 'ok' : 'bad') + '"><p class="rv-q">' + esc(x.text) + '</p>' +
+              '<p class="rv-a">' + icon(x.ok ? 'check' : 'x') + '<span>Сіздің жауабыңыз: <b>' + (x.yours == null ? 'жауап берілмеген' : esc(x.yours)) + '</b></span></p>' +
+              (x.ok ? '' : '<p class="rv-r">Дұрыс жауап: <b>' + esc(x.right) + '</b></p>') + '</li>';
+          }).join('') + '</ol></section>';
+      }
+      root.innerHTML = pill +
+        (r.sandbox ? sandboxNote('Бұл нәтиже рейтингке және есепке кірмейді.') : '') +
+        '<section class="score-card reveal"><p class="hero-label">Сіздің ұпайыңыз</p><p class="score-big">' + esc(r.score) + '</p>' +
+        '<p class="score-cheer">' + cheer(+r.score) + '</p><div class="score-meta">' +
+        '<div><b>' + esc(r.correct) + ' / ' + esc(r.total) + '</b>дұрыс жауап</div>' +
+        '<div><b>' + fmtDur(r.durationSec) + '</b>жұмсалған уақыт</div></div></section>' + review +
+        '<div class="stack mt reveal">' +
+        (r.sandbox
+          ? '<button type="button" class="btn btn-primary btn-xl" id="t-again">' + icon('refresh') + '<span>Тестті қайта тапсыру</span></button>'
+          : '<a class="btn btn-primary btn-xl" href="result.html">' + icon('award') + '<span>Менің нәтижем</span></a>') +
+        '<a class="btn btn-secondary" href="rating.html">' + icon('trophy') + '<span>Үздіктер тізімі</span></a></div>';
+      var again = $('#t-again'); if (again) again.addEventListener('click', load);
+      window.scrollTo(0, 0);
+    }
+
     renderChrome();
-    Config.load({ fresh: true }).then(function () {
-      renderChrome();
-      render();
-      return refreshMe(true);
-    }).then(function () { if (User.get()) render(); });
-    Config.onChange(function () { renderChrome(); render(); });
-    API.Queue.onSync(function (su) { User.merge(su); render(); });
+    Config.load().then(function () { renderChrome(); });
+    load();
   }
 
   /* ================= Менің нәтижем ================= */
