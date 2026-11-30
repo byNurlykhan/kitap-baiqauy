@@ -831,6 +831,167 @@
       return '<div class="alert alert-info test-sandbox reveal">' + icon('info') + '<span><b>Сынақ режимі.</b> ' + text + '</span></div>';
     }
 
+    /* ---------- Тест кезіндегі қорғаныс (ереже 6.7) ----------
+       Басқа бетке/қосымшаға/қойындыға өту, артқа қайту, сілтемелер, скриншот пернелері, көшіру, басып шығару,
+       әзірлеуші құралдары және тестті екі қойындыда ашу — ереже бұзу ретінде серверге жазылады.
+       Шекке жеткенде тест өздігінен аяқталады. Телефонның өз скриншотын браузер толық бұғаттай алмайды:
+       сондықтан тест экраннан шыққан сәтте сұрақтар жабылады және бұл әрекет тіркеледі. */
+    var G = { on: false, last: {}, blurTimer: null, chan: null, tabId: Math.random().toString(36).slice(2), blocked: false, busy: false };
+    var V_TEXT = {
+      hidden: 'Басқа бетке, қосымшаға немесе қойындыға өттіңіз.',
+      blur: 'Тест терезесінен шықтыңыз.',
+      back: 'Тест кезінде артқа қайтуға болмайды.',
+      leave: 'Тест кезінде басқа бетке өтуге болмайды.',
+      screenshot: 'Тест кезінде скриншот жасауға болмайды.',
+      copy: 'Тест кезінде мәтінді көшіруге болмайды.',
+      print: 'Тест кезінде басып шығаруға болмайды.',
+      devtools: 'Тест кезінде әзірлеуші құралдарын ашуға болмайды.',
+      multitab: 'Тест басқа қойындыда да ашылған.'
+    };
+
+    function shield(on, text) {
+      var el = $('#t-shield');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 't-shield';
+        el.className = 'test-shield';
+        el.setAttribute('role', 'alert');
+        document.body.appendChild(el);
+      }
+      el.innerHTML = '<div>' + icon('lock') + '<p>' + esc(text || 'Тест бетіне оралыңыз') + '</p></div>';
+      el.hidden = !on;
+    }
+
+    async function violation(type) {
+      if (!G.on || !T || submitting) return;
+      var now = Date.now();
+      if (G.last[type] && now - G.last[type] < 3000) return; // бір әрекет бірнеше рет саналмайды
+      G.last[type] = now;
+      var payload = auth();
+      payload.attemptId = T.attemptId;
+      payload.type = type;
+      var r = await API.call('testViolation', payload, { retries: 3, silent: true });
+      if (!T || submitting) return;
+      var count = r && r.ok ? r.count : null;
+      var limit = r && r.ok ? r.limit : 0;
+      if (r && r.ok && r.finish) {
+        await UI.modal({
+          icon: 'alert', tone: 'err', title: 'Тест аяқталды',
+          text: V_TEXT[type] + '\nЕреже бұзу шегіне жеттіңіз (' + count + '/' + limit + '). Берген жауаптарыңыз жіберіледі.',
+          buttons: [{ label: 'Түсінікті', value: true, icon: 'check' }]
+        });
+        if (T) submit(T.attemptId, T.answers, false);
+        return;
+      }
+      if (G.busy) return;
+      G.busy = true;
+      await UI.modal({
+        icon: 'alert', tone: 'warn', title: 'Ескерту' + (count && limit ? ' ' + count + '/' + limit : ''),
+        text: V_TEXT[type] + (limit ? '\n' + limit + ' рет қайталанса, тест өздігінен аяқталады.' : '') + '\nБұл әрекет ұйымдастырушыға көрінеді.',
+        buttons: [{ label: 'Тестке оралу', value: true, icon: 'arrowleft' }]
+      });
+      G.busy = false;
+    }
+
+    function onVisibility() {
+      if (!G.on) return;
+      if (document.hidden) { shield(true); violation('hidden'); }
+      else shield(false);
+    }
+    function onBlur() {
+      if (!G.on) return;
+      shield(true);
+      clearTimeout(G.blurTimer);
+      // Қысқа үзіліс (мысалы, хабарламаны жабу) есептелмейді; басқа қойындыға өту «hidden» болып саналады
+      G.blurTimer = setTimeout(function () { if (G.on && !document.hasFocus() && !document.hidden) violation('blur'); }, 2500);
+    }
+    function onFocus() { clearTimeout(G.blurTimer); if (G.on && !document.hidden) shield(false); }
+    function onPop() {
+      if (!G.on) return;
+      history.pushState({ kbTest: 1 }, '', location.href);
+      violation('back');
+    }
+    function onClick(e) {
+      if (!G.on) return;
+      var a = e.target.closest && e.target.closest('a[href], [data-logout]');
+      if (a) { e.preventDefault(); e.stopPropagation(); violation('leave'); }
+    }
+    function onKey(e) {
+      if (!G.on) return;
+      var k = (e.key || '').toLowerCase();
+      var mod = e.ctrlKey || e.metaKey;
+      if (k === 'printscreen' || (e.metaKey && e.shiftKey && /^[345s]$/.test(k))) {
+        e.preventDefault();
+        shield(true, 'Скриншот жасауға болмайды');
+        try { navigator.clipboard && navigator.clipboard.writeText('').catch(function () {}); } catch (x) { /* елемейміз */ }
+        setTimeout(function () { if (G.on && !document.hidden) shield(false); }, 1500);
+        violation('screenshot');
+        return;
+      }
+      if (mod && k === 'p') { e.preventDefault(); violation('print'); return; }
+      if (mod && /^[csxua]$/.test(k)) { e.preventDefault(); if (k === 'c' || k === 'x') violation('copy'); return; }
+      if (k === 'f12' || (mod && e.shiftKey && /^[ijc]$/.test(k))) { e.preventDefault(); violation('devtools'); }
+    }
+    function onCopy(e) { if (G.on) { e.preventDefault(); violation('copy'); } }
+    function onNoop(e) { if (G.on) e.preventDefault(); }
+    function onPrint() { if (G.on) violation('print'); }
+    function onChannel(ev) {
+      var m = ev.data || {};
+      if (!G.on || !T || m.attemptId !== T.attemptId || m.tabId === G.tabId) return;
+      if (m.type === 'hello') G.chan.postMessage({ type: 'here', attemptId: T.attemptId, tabId: G.tabId });
+      if (m.type === 'here' && !G.blocked) {
+        // Бұл — кейін ашылған қойынды: тестті мұнда жалғастырмаймыз
+        G.blocked = true;
+        violation('multitab');
+        guardOff();
+        clearInterval(timerId);
+        T = null;
+        document.body.classList.remove('test-running');
+        root.innerHTML = state('warn', 'alert', 'Тест басқа қойындыда ашық', 'Тестті тек бір қойындыда тапсыруға болады. Бұл қойындыны жабыңыз.', '');
+      }
+    }
+
+    function guardOn() {
+      if (G.on) return;
+      G.on = true;
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('blur', onBlur);
+      window.addEventListener('focus', onFocus);
+      window.addEventListener('popstate', onPop);
+      document.addEventListener('click', onClick, true);
+      document.addEventListener('keydown', onKey, true);
+      document.addEventListener('copy', onCopy, true);
+      document.addEventListener('cut', onCopy, true);
+      ['contextmenu', 'selectstart', 'dragstart'].forEach(function (t) { document.addEventListener(t, onNoop, true); });
+      window.addEventListener('beforeprint', onPrint);
+      history.pushState({ kbTest: 1 }, '', location.href);
+      if ('BroadcastChannel' in window) {
+        G.chan = new BroadcastChannel('kb_test');
+        G.chan.onmessage = onChannel;
+        G.chan.postMessage({ type: 'hello', attemptId: T.attemptId, tabId: G.tabId });
+      }
+      // Толық экран (компьютер мен Android-та жұмыс істейді; iPhone-да мүмкін емес)
+      try { var de = document.documentElement; if (de.requestFullscreen && !document.fullscreenElement) de.requestFullscreen().catch(function () {}); } catch (x) { /* елемейміз */ }
+    }
+    function guardOff() {
+      if (!G.on) return;
+      G.on = false;
+      clearTimeout(G.blurTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('popstate', onPop);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('copy', onCopy, true);
+      document.removeEventListener('cut', onCopy, true);
+      ['contextmenu', 'selectstart', 'dragstart'].forEach(function (t) { document.removeEventListener(t, onNoop, true); });
+      window.removeEventListener('beforeprint', onPrint);
+      if (G.chan) { G.chan.close(); G.chan = null; }
+      shield(false);
+      try { if (document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {}); } catch (x) { /* елемейміз */ }
+    }
+
     async function begin() {
       root.innerHTML = pill + '<div class="skeleton"></div>';
       var r = await API.call('testStart', auth(), { retries: 4, timeout: 30000 });
@@ -852,6 +1013,8 @@
       document.body.classList.add('test-running');
       window.addEventListener('beforeunload', guard);
       renderQ();
+      guardOn();
+      if (r.violations && r.maxViolations) UI.toast('Ереже бұзу: ' + r.violations + '/' + r.maxViolations);
       timerId = setInterval(tick, 1000);
       if (r.resumed) UI.toast('Тест тоқтаған жерінен жалғасты.');
     }
@@ -941,6 +1104,7 @@
       if (submitting) return;
       submitting = true;
       clearInterval(timerId);
+      guardOff();
       root.innerHTML = pill + '<section class="card state"><div class="state-icon tone-accent">' + icon('clock') + '</div>' +
         '<h1>' + (timeUp ? 'Уақыт бітті' : 'Жауаптар жіберілуде') + '</h1><p>Нәтиже есептеліп жатыр. Бетті жаппаңыз.</p></section>';
       var payload = auth();
@@ -952,6 +1116,7 @@
         root.innerHTML = state('warn', 'alert', 'Жауаптар жіберілмеді', esc(API.errorText(r)) + ' Жауаптарыңыз телефонда сақталған.',
           '<button type="button" class="btn btn-primary btn-xl" id="t-resend">' + icon('refresh') + '<span>Қайта жіберу</span></button>');
         $('#t-resend').addEventListener('click', function () { submit(attemptId, answers, timeUp); });
+        if (T) guardOn();
         return;
       }
       window.removeEventListener('beforeunload', guard);

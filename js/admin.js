@@ -30,6 +30,8 @@
     { id: 'dash', icon: 'chart', label: 'Басты бет' },
     { id: 'people', icon: 'users', label: 'Қатысушылар' },
     { id: 'books', icon: 'book', label: 'Кітаптар' },
+    { id: 'questions', icon: 'list', label: 'Тест сұрақтары' },
+    { id: 'monitor', icon: 'test', label: 'Тест бақылауы' },
     { id: 'wp', icon: 'building', label: 'Жұмыс орындары' },
     { id: 'settings', icon: 'settings', label: 'Баптаулар' },
     { id: 'qr', icon: 'qr', label: 'QR-код' },
@@ -196,7 +198,8 @@
   }
 
   function renderTab() {
-    var fn = { dash: tabDash, people: tabPeople, books: tabBooks, wp: tabWp, settings: tabSettings, qr: tabQr, report: tabReport }[S.tab] || tabDash;
+    if (S.monitorTimer) { clearInterval(S.monitorTimer); S.monitorTimer = null; }
+    var fn = { dash: tabDash, people: tabPeople, books: tabBooks, questions: tabQuestions, monitor: tabMonitor, wp: tabWp, settings: tabSettings, qr: tabQr, report: tabReport }[S.tab] || tabDash;
     fn($('#tab'));
   }
 
@@ -396,7 +399,7 @@
     function draw() {
       root.innerHTML =
         '<div class="head-row"><h1>Кітаптар</h1></div>' +
-        '<div class="alert alert-info" style="margin-bottom:18px">' + icon('info') + '<span>Тест сұрақтары кейін қосылады. Қазір тек кітап мәліметін өзгертуге болады.</span></div>' +
+        '<div class="alert alert-info" style="margin-bottom:18px">' + icon('info') + '<span>Тест сұрақтары «Тест сұрақтары» бөлімінде енгізіледі.</span></div>' +
         books.map(function (b, i) {
           return '<section class="card book-edit"><div class="head-row"><h3>Кітап ' + (i + 1) + '</h3>' +
             '<button type="button" class="btn btn-ghost btn-sm" data-del="' + i + '">' + icon('trash') + '<span>Өшіру</span></button></div>' +
@@ -458,6 +461,185 @@
     saveBlob(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }), 'data.json');
   }
 
+  /* ================= Тест сұрақтары =================
+     Сұрақтар Google кестесіндегі Questions парағында сақталады. Дұрыс жауап тек серверде тексеріледі. */
+  function tabQuestions(root) {
+    var list = null;
+    var dirty = false;
+    var open = {};
+
+    root.innerHTML = '<div class="head-row"><h1>Тест сұрақтары</h1></div><div class="skeleton"></div>';
+    call('adminQuestions', {}, { retries: 2 }).then(function (r) {
+      if (!r || !r.ok) { root.innerHTML = '<div class="alert alert-err">' + icon('alert') + '<span>' + esc(API.errorText(r)) + '</span></div>'; return; }
+      list = r.questions;
+      draw();
+    });
+
+    function counts() {
+      var active = list.filter(function (q) { return q.active !== false; }).length;
+      return { all: list.length, active: active };
+    }
+
+    function card(q, i) {
+      var isOpen = open[i] || !q.text;
+      var head = '<button type="button" class="q-head" data-toggle-q="' + i + '" aria-expanded="' + !!isOpen + '">' +
+        '<span class="q-num">' + (i + 1) + '</span>' +
+        '<span class="q-title">' + (q.text ? esc(q.text) : '<i class="muted">Жаңа сұрақ</i>') + '</span>' +
+        (q.active === false ? '<span class="badge st-registered">Өшірулі</span>' : '<span class="badge st-tested">' + esc(q.answer || '?') + '</span>') +
+        icon(isOpen ? 'chevron-up' : 'chevron-down') + '</button>';
+      if (!isOpen) return '<section class="card q-card">' + head + '</section>';
+      var opt = function (k, label) {
+        var L = k.toUpperCase();
+        return '<div class="q-opt' + (q.answer === L ? ' right' : '') + '">' +
+          '<label class="q-radio" title="Дұрыс жауап"><input type="radio" name="ans-' + i + '" data-i="' + i + '" data-k="answer" value="' + L + '"' + (q.answer === L ? ' checked' : '') + '><span>' + L + '</span></label>' +
+          '<input class="input" data-i="' + i + '" data-k="' + k + '" maxlength="300" placeholder="' + label + '" value="' + esc(q[k] || '') + '"></div>';
+      };
+      return '<section class="card q-card open">' + head +
+        '<div class="q-body"><div class="field"><label>Сұрақ мәтіні</label><textarea class="input" data-i="' + i + '" data-k="text" maxlength="1000">' + esc(q.text) + '</textarea></div>' +
+        '<p class="hint">Жауап нұсқаларын жазып, дұрыс жауаптың әрпін (A, B, C немесе D) басыңыз. Қатысушыларға нұсқалар аралас ретпен көрсетіледі.</p>' +
+        opt('a', 'A нұсқасы') + opt('b', 'B нұсқасы') + opt('c', 'C нұсқасы') + opt('d', 'D нұсқасы') +
+        '<div class="q-foot"><label class="check"><input type="checkbox" data-i="' + i + '" data-k="active"' + (q.active !== false ? ' checked' : '') + '><span class="box">' + icon('check') + '</span><span>Тестке қосылады</span></label>' +
+        '<span class="muted q-id">Код: ' + esc(q.qId || 'сақтағанда беріледі') + '</span>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-del-q="' + i + '">' + icon('trash') + '<span>Өшіру</span></button></div></div></section>';
+    }
+
+    function draw() {
+      var c = counts();
+      var need = S.data.settings.questionCount || 0;
+      root.innerHTML =
+        '<div class="head-row"><h1>Тест сұрақтары</h1><div class="btn-row">' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="q-add">' + icon('plus') + '<span>Сұрақ қосу</span></button>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="q-save">' + icon('save') + '<span>Сақтау</span></button></div></div>' +
+        '<div class="kpis q-kpis"><div class="kpi"><p class="kpi-value">' + c.all + '</p><p class="kpi-label">Барлық сұрақ</p></div>' +
+        '<div class="kpi"><p class="kpi-value">' + c.active + '</p><p class="kpi-label">Тестке қосылған</p></div>' +
+        '<div class="kpi"><p class="kpi-value">' + esc(need) + '</p><p class="kpi-label">Әр қатысушыға беріледі</p></div></div>' +
+        (c.active < need ? '<div class="alert alert-warn" style="margin-bottom:14px">' + icon('alert') + '<span>Тестке қосылған сұрақ саны (' + c.active + ') баптаулардағы сұрақ санынан (' + esc(need) + ') аз. Қатысушыларға ' + c.active + ' сұрақ қана беріледі.</span></div>' : '') +
+        '<div class="alert alert-info" style="margin-bottom:14px">' + icon('info') + '<span>Әр қатысушыға осы тізімнен ' + esc(need) + ' сұрақ кездейсоқ таңдалады. Тест жүріп жатқанда сұрақты өшірмеңіз: ол сұрақ қатысушыларда қате жауап болып есептеледі.</span></div>' +
+        (list.length ? list.map(card).join('') : '<section class="card state"><h2>Сұрақтар әлі жоқ</h2><p>«Сұрақ қосу» батырмасын басыңыз.</p></section>') +
+        (list.length > 3 ? '<div class="btn-row mt"><button type="button" class="btn btn-secondary btn-sm" id="q-add2">' + icon('plus') + '<span>Сұрақ қосу</span></button>' +
+          '<button type="button" class="btn btn-primary btn-sm" id="q-save2">' + icon('save') + '<span>Сақтау</span></button></div>' : '');
+
+      $$('[data-k]', root).forEach(function (el) {
+        var ev = el.type === 'radio' || el.type === 'checkbox' ? 'change' : 'input';
+        el.addEventListener(ev, function () {
+          var q = list[+el.getAttribute('data-i')], k = el.getAttribute('data-k');
+          q[k] = el.type === 'checkbox' ? el.checked : el.value;
+          dirty = true;
+          if (k === 'answer' || k === 'active') draw();
+        });
+      });
+      $$('[data-toggle-q]', root).forEach(function (el) {
+        el.addEventListener('click', function () { var i = +el.getAttribute('data-toggle-q'); open[i] = !open[i]; draw(); });
+      });
+      $$('[data-del-q]', root).forEach(function (el) {
+        el.addEventListener('click', async function () {
+          var yes = await UI.modal({ icon: 'trash', tone: 'err', title: 'Сұрақты өшіресіз бе?', text: 'Өзгеріс «Сақтау» басылғаннан кейін күшіне енеді.', buttons: [{ label: 'Иә, өшіремін', value: true, kind: 'btn-danger', icon: 'trash' }, { label: 'Жоқ', value: false, kind: 'btn-ghost', icon: 'x' }] });
+          if (yes) { list.splice(+el.getAttribute('data-del-q'), 1); open = {}; dirty = true; draw(); }
+        });
+      });
+      function add() {
+        list.push({ qId: '', bookId: '', text: '', a: '', b: '', c: '', d: '', answer: '', active: true });
+        open[list.length - 1] = true; dirty = true; draw();
+        var cards = $$('.q-card', root); var last = cards[cards.length - 1];
+        if (last) { last.scrollIntoView({ block: 'center' }); var t = $('textarea', last); if (t) t.focus(); }
+      }
+      async function save(btn) {
+        UI.setBusy(btn, true, 'Сақтап жатырмыз…');
+        var r = await call('adminSaveQuestions', { questions: list }, { retries: 1 });
+        UI.setBusy(btn, false);
+        if (r && r.ok) { list = r.questions; dirty = false; open = {}; draw(); UI.toast('Сұрақтар сақталды: ' + list.length); }
+        else if (r && r.code !== 'AUTH') UI.toast(API.errorText(r), 'err');
+      }
+      ['#q-add', '#q-add2'].forEach(function (id) { var b = $(id, root); if (b) b.addEventListener('click', add); });
+      ['#q-save', '#q-save2'].forEach(function (id) { var b = $(id, root); if (b) b.addEventListener('click', function () { save(b); }); });
+    }
+  }
+
+  /* ================= Тест бақылауы =================
+     Кім тапсырып жатыр, кім аяқтады, ұпайы мен ереже бұзулары. 20 секунд сайын өздігінен жаңарады. */
+  function tabMonitor(root) {
+    var data = null;
+    var showSandbox = false;
+    var filter = 'all';
+
+    root.innerHTML = '<div class="head-row"><h1>Тест бақылауы</h1></div><div class="skeleton"></div>';
+    load();
+    S.monitorTimer = setInterval(function () { if (S.tab === 'monitor' && !document.hidden) load(true); }, 20000);
+
+    async function load(quiet) {
+      var r = await call('adminTestMonitor', {}, { retries: 1, silent: !!quiet });
+      if (S.tab !== 'monitor') return;
+      if (!r || !r.ok) { if (!quiet) root.innerHTML = '<div class="alert alert-err">' + icon('alert') + '<span>' + esc(API.errorText(r)) + '</span></div>'; return; }
+      data = r;
+      data.skew = r.serverNow - Date.now();
+      draw();
+    }
+
+    function leftText(a) {
+      var ms = a.deadline - (Date.now() + data.skew);
+      if (ms <= 0) return 'уақыты бітті';
+      var m = Math.floor(ms / 60000), s = Math.floor(ms % 60000 / 1000);
+      return m + ':' + pad(s) + ' қалды';
+    }
+    function dur(sec) { return sec == null ? '—' : Math.floor(sec / 60) + ':' + pad(sec % 60); }
+
+    function draw() {
+      var all = data.attempts.filter(function (a) { return showSandbox || !a.sandbox; });
+      var active = all.filter(function (a) { return a.state === 'active'; });
+      var done = all.filter(function (a) { return a.state === 'done'; });
+      var viol = all.filter(function (a) { return a.violations > 0; });
+      var avg = done.length ? Math.round(done.reduce(function (s, a) { return s + (a.score || 0); }, 0) / done.length * 10) / 10 : null;
+      var rows = all.filter(function (a) {
+        return filter === 'all' || (filter === 'active' && a.state === 'active') || (filter === 'done' && a.state === 'done') || (filter === 'viol' && a.violations > 0);
+      });
+      var stateBadge = function (a) {
+        if (a.state === 'active') return '<span class="badge st-reading">Тапсырып жатыр · ' + leftText(a) + '</span>';
+        if (a.state === 'done') return '<span class="badge st-tested">Аяқтады</span>';
+        return '<span class="badge st-read">Жіберілмеген</span>';
+      };
+      root.innerHTML =
+        '<div class="head-row"><h1>Тест бақылауы</h1><div class="btn-row">' +
+        '<span class="muted">Жаңартылды: ' + fmtDate(Date.now()).slice(11) + '</span>' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="m-refresh">' + icon('refresh') + '<span>Жаңарту</span></button></div></div>' +
+        (data.testOpen ? '' : '<div class="alert alert-warn" style="margin-bottom:14px">' + icon('clock') + '<span>Тест қазір қатысушылар үшін жабық. Жоғарыдағы «Тест» ауыстырғышымен ашылады.</span></div>') +
+        '<div class="kpis"><div class="kpi"><p class="kpi-value">' + active.length + '</p><p class="kpi-label">Қазір тапсырып жатыр</p></div>' +
+        '<div class="kpi"><p class="kpi-value">' + done.length + '</p><p class="kpi-label">Аяқтағандар</p></div>' +
+        '<div class="kpi"><p class="kpi-value">' + (avg == null ? '—' : avg) + '</p><p class="kpi-label">Орташа ұпай</p></div>' +
+        '<div class="kpi"><p class="kpi-value">' + viol.length + '</p><p class="kpi-label">Ереже бұзғандар</p><p class="kpi-sub">шегі: ' + (data.maxViolations || 'шектеусіз') + '</p></div></div>' +
+        '<div class="filters m-filters"><div class="chips">' +
+        [['all', 'Барлығы'], ['active', 'Тапсырып жатыр'], ['done', 'Аяқтағандар'], ['viol', 'Ереже бұзғандар']].map(function (f) {
+          return '<button type="button" class="chip' + (filter === f[0] ? ' active' : '') + '" data-f="' + f[0] + '">' + f[1] + '</button>';
+        }).join('') + '</div>' +
+        '<label class="check"><input type="checkbox" id="m-sb"' + (showSandbox ? ' checked' : '') + '><span class="box">' + icon('check') + '</span><span>Сынақ режимін көрсету</span></label></div>' +
+        (rows.length
+          ? '<div class="table-wrap"><table class="data"><thead><tr><th>№</th><th>Аты-жөні</th><th>Жұмыс орны</th><th>Күйі</th><th>Ұпай</th><th>Дұрыс</th><th>Уақыт</th><th>Ереже бұзу</th><th>Басталды</th></tr></thead><tbody>' +
+            rows.map(function (a, i) {
+              return '<tr' + (a.violations ? ' class="m-viol"' : '') + '><td class="num">' + (i + 1) + '</td><td><b>' + esc(a.name) + '</b>' + (a.sandbox ? ' <span class="badge st-registered">сынақ</span>' : '') + '</td>' +
+                '<td>' + esc(a.workplace) + '</td><td>' + stateBadge(a) + '</td>' +
+                '<td class="num"><b>' + (a.score == null ? '—' : esc(a.score)) + '</b></td>' +
+                '<td class="num">' + (a.correct == null ? '—' : esc(a.correct) + ' / ' + esc(a.total)) + '</td>' +
+                '<td class="num">' + dur(a.durationSec) + '</td>' +
+                '<td class="num">' + (a.violations ? '<button type="button" class="m-vbtn" data-v="' + esc(a.id) + '">' + icon('alert') + a.violations + '</button>' : '0') + '</td>' +
+                '<td class="num">' + fmtDate(a.startedAt) + '</td></tr>';
+            }).join('') + '</tbody></table></div>'
+          : '<section class="card state"><h2>Әзірге ешкім жоқ</h2><p>Қатысушылар тестті бастағанда осы жерде бірден көрінеді.</p></section>');
+
+      $('#m-refresh', root).addEventListener('click', function () { load(); });
+      $('#m-sb', root).addEventListener('change', function () { showSandbox = this.checked; draw(); });
+      $$('[data-f]', root).forEach(function (b) { b.addEventListener('click', function () { filter = b.getAttribute('data-f'); draw(); }); });
+      $$('[data-v]', root).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var a = data.attempts.filter(function (x) { return x.id === b.getAttribute('data-v'); })[0];
+          UI.modal({
+            icon: 'alert', tone: 'warn', title: a.name + ': ереже бұзулар (' + a.violations + ')',
+            text: a.vlog.split('; ').join('\n'),
+            buttons: [{ label: 'Жабу', value: true, icon: 'check' }]
+          });
+        });
+      });
+    }
+  }
+
   /* ================= Жұмыс орындары ================= */
   function tabWp(root) {
     root.innerHTML =
@@ -497,10 +679,12 @@
       '<div class="field"><label for="s-helpText">Көмек мәтіні</label><p class="hint">Қатысушы сұрағы болса, кімге хабарласатынын жазыңыз.</p><textarea class="input" id="s-helpText" maxlength="300">' + esc(s.helpText) + '</textarea></div>' +
       chk('strictIin', 'ЖСН-ді қатаң тексеру (туған күні мен бақылау саны). Өшірілсе, тек 12 сан тексеріледі') +
       '</section>' +
-      '<section class="card mt"><h3>Тест</h3><p class="muted" style="margin-bottom:16px">Тест бөлімі кейін қосылады. Бұл баптаулар сол кезде қолданылады.</p>' +
+      '<section class="card mt"><h3>Тест</h3>' +
       chk('readRequiredBeforeTest', '«Оқып бітірдім» басылмай тест ашылмайды') +
       '<div class="grid-2">' + numf('questionCount', 'Сұрақ саны', 1, 200) + numf('testDurationMin', 'Тест уақыты (минут)', 1, 180) +
-      numf('attempts', 'Тапсыру мүмкіндігі (рет)', 1, 10) + numf('graceMinutes', 'Жабылғаннан кейінгі қосымша уақыт (минут)', 0, 120) + '</div>' +
+      numf('attempts', 'Тапсыру мүмкіндігі (рет)', 1, 10) + numf('graceMinutes', 'Жабылғаннан кейінгі қосымша уақыт (минут)', 0, 120) +
+      numf('maxViolations', 'Ереже бұзу шегі (0 — шектеусіз)', 0, 20) + '</div>' +
+      '<p class="hint" style="margin-top:-6px">Тест кезінде басқа бетке, қосымшаға өту, скриншот, көшіру сияқты әрекеттер ереже бұзу болып саналады. Шекке жеткенде тест өздігінен аяқталады.</p>' +
       '<div class="grid-2">' +
       '<div class="field"><label for="s-testStart">Басталу уақыты (міндетті емес)</label><input class="input" id="s-testStart" type="datetime-local" value="' + toLocalInput(s.testStart) + '"></div>' +
       '<div class="field"><label for="s-testEnd">Аяқталу уақыты (міндетті емес)</label><input class="input" id="s-testEnd" type="datetime-local" value="' + toLocalInput(s.testEnd) + '"></div></div>' +
@@ -517,6 +701,7 @@
         testDurationMin: +$('#s-testDurationMin').value,
         attempts: +$('#s-attempts').value,
         graceMinutes: +$('#s-graceMinutes').value,
+        maxViolations: +$('#s-maxViolations').value,
         testStart: $('#s-testStart').value,
         testEnd: $('#s-testEnd').value
       };
