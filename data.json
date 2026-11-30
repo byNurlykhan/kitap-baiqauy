@@ -3,6 +3,7 @@
   "registrationOpen": true,
   "testOpen": false,
   "readRequiredBeforeTest": true,
+  "readUntil": "2026-12-12T00:00:00+05:00",
   "strictIin": true,
   "testDurationMin": 20,
   "questionCount": 10,
