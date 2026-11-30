@@ -51,6 +51,27 @@
     return b || null;
   }
 
+  /* Кітап оқу мерзімі (баптаулардағы readUntil). Кілт жоқ болса — 12.12.2026 00:00 (Қазақстан уақыты). */
+  function readUntil() {
+    var cfg = (LS.get('kb_config') || {}).data || {};
+    if (!Object.prototype.hasOwnProperty.call(cfg, 'readUntil')) return Date.parse('2026-12-12T00:00:00+05:00');
+    var v = cfg.readUntil;
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string' && v) { var t = Date.parse(v); return isNaN(t) ? null : t; }
+    return null;
+  }
+  function readingClosed() { var t = readUntil(); return !!t && Date.now() >= t; }
+  function showClosed() {
+    var d = new Date(readUntil());
+    var months = ['қаңтар', 'ақпан', 'наурыз', 'сәуір', 'мамыр', 'маусым', 'шілде', 'тамыз', 'қыркүйек', 'қазан', 'қараша', 'желтоқсан'];
+    var when = d.getDate() + ' ' + months[d.getMonth()] + ', ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    var viewer = $('r-viewer'); if (viewer) viewer.innerHTML = '';
+    status('Сайттағы кітапты оқу мерзімі ' + when + ' аяқталды.', {
+      error: true,
+      html: '<a class="btn btn-primary" href="' + ('book.html' + (bookId ? '?id=' + encodeURIComponent(bookId) : '')) + '">' + Icons.svg('arrowleft') + '<span>Кітап бетіне</span></a>'
+    });
+  }
+
   function isEpub(url) { return /\.epub(\?|#|$)/i.test(url || ''); }
 
   /* ---------- Файлды жүктеу (жадта болса, сол жерден) ---------- */
@@ -194,6 +215,9 @@
     }
     $('r-title').textContent = meta.title;
     document.title = meta.title + ' · Оқу';
+    if (readingClosed()) { showClosed(); return; }
+    // Кітап ашық тұрғанда мерзім келсе — бет жабылады
+    setInterval(function () { if (readingClosed()) showClosed(); }, 30000);
     if (!isEpub(meta.url)) {
       status('Бұл кітап жаңа бетте ашылады.', {
         error: true,

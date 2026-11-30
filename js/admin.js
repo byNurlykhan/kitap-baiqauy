@@ -505,16 +505,13 @@
 
     function draw() {
       var c = counts();
-      var need = S.data.settings.questionCount || 0;
       root.innerHTML =
         '<div class="head-row"><h1>Тест сұрақтары</h1><div class="btn-row">' +
         '<button type="button" class="btn btn-secondary btn-sm" id="q-add">' + icon('plus') + '<span>Сұрақ қосу</span></button>' +
         '<button type="button" class="btn btn-primary btn-sm" id="q-save">' + icon('save') + '<span>Сақтау</span></button></div></div>' +
         '<div class="kpis q-kpis"><div class="kpi"><p class="kpi-value">' + c.all + '</p><p class="kpi-label">Барлық сұрақ</p></div>' +
-        '<div class="kpi"><p class="kpi-value">' + c.active + '</p><p class="kpi-label">Тестке қосылған</p></div>' +
-        '<div class="kpi"><p class="kpi-value">' + esc(need) + '</p><p class="kpi-label">Әр қатысушыға беріледі</p></div></div>' +
-        (c.active < need ? '<div class="alert alert-warn" style="margin-bottom:14px">' + icon('alert') + '<span>Тестке қосылған сұрақ саны (' + c.active + ') баптаулардағы сұрақ санынан (' + esc(need) + ') аз. Қатысушыларға ' + c.active + ' сұрақ қана беріледі.</span></div>' : '') +
-        '<div class="alert alert-info" style="margin-bottom:14px">' + icon('info') + '<span>Әр қатысушыға осы тізімнен ' + esc(need) + ' сұрақ кездейсоқ таңдалады. Тест жүріп жатқанда сұрақты өшірмеңіз: ол сұрақ қатысушыларда қате жауап болып есептеледі.</span></div>' +
+        '<div class="kpi"><p class="kpi-value">' + c.active + '</p><p class="kpi-label">Тестке қосылған</p></div></div>' +
+        '<div class="alert alert-info" style="margin-bottom:14px">' + icon('info') + '<span>Әр қатысушыға тестке қосылған сұрақтардан кездейсоқ таңдалады. Сұрақ санын «Баптаулар» бөлімінде көрсетесіз. Тест жүріп жатқанда сұрақты өшірмеңіз: ол сұрақ қатысушыларда қате жауап болып есептеледі.</span></div>' +
         (list.length ? list.map(card).join('') : '<section class="card state"><h2>Сұрақтар әлі жоқ</h2><p>«Сұрақ қосу» батырмасын басыңыз.</p></section>') +
         (list.length > 3 ? '<div class="btn-row mt"><button type="button" class="btn btn-secondary btn-sm" id="q-add2">' + icon('plus') + '<span>Сұрақ қосу</span></button>' +
           '<button type="button" class="btn btn-primary btn-sm" id="q-save2">' + icon('save') + '<span>Сақтау</span></button></div>' : '');
@@ -561,6 +558,7 @@
     var data = null;
     var showSandbox = false;
     var filter = 'all';
+    var stepMin = 5; // уақыт қосу/азайту қадамы (минут)
 
     root.innerHTML = '<div class="head-row"><h1>Тест бақылауы</h1></div><div class="skeleton"></div>';
     load();
@@ -593,7 +591,9 @@
         return filter === 'all' || (filter === 'active' && a.state === 'active') || (filter === 'done' && a.state === 'done') || (filter === 'viol' && a.violations > 0);
       });
       var stateBadge = function (a) {
-        if (a.state === 'active') return '<span class="badge st-reading">Тапсырып жатыр · ' + leftText(a) + '</span>';
+        if (a.state === 'active') return '<span class="badge st-reading">Тапсырып жатыр · ' + leftText(a) + '</span>' +
+          '<span class="m-adj"><button type="button" class="m-adj-btn" data-adj="-1" data-id="' + esc(a.id) + '" title="' + stepMin + ' минут азайту">−' + stepMin + '</button>' +
+          '<button type="button" class="m-adj-btn" data-adj="1" data-id="' + esc(a.id) + '" title="' + stepMin + ' минут қосу">+' + stepMin + '</button></span>';
         if (a.state === 'done') return '<span class="badge st-tested">Аяқтады</span>';
         return '<span class="badge st-read">Жіберілмеген</span>';
       };
@@ -606,6 +606,11 @@
         '<div class="kpi"><p class="kpi-value">' + done.length + '</p><p class="kpi-label">Аяқтағандар</p></div>' +
         '<div class="kpi"><p class="kpi-value">' + (avg == null ? '—' : avg) + '</p><p class="kpi-label">Орташа ұпай</p></div>' +
         '<div class="kpi"><p class="kpi-value">' + viol.length + '</p><p class="kpi-label">Ереже бұзғандар</p><p class="kpi-sub">шегі: ' + (data.maxViolations || 'шектеусіз') + '</p></div></div>' +
+        '<section class="card m-time"><div><h3>' + icon('clock') + 'Уақытты өзгерту</h3>' +
+        '<p class="muted">Қазір тапсырып жатқандардың уақытын қосады немесе азайтады. Өзгеріс қатысушы экранына 3 минут ішінде жетеді. Жаңа бастағандарға «Баптаулар» бөліміндегі уақыт беріледі (қазір: ' + esc(data.durationMin) + ' минут).</p></div>' +
+        '<div class="m-time-ctl"><label for="m-step">Минут</label><input class="input" id="m-step" type="number" inputmode="numeric" min="1" max="180" value="' + stepMin + '">' +
+        '<button type="button" class="btn btn-secondary btn-sm" id="m-all-minus"' + (active.length ? '' : ' disabled') + '>−<span>Барлығынан азайту</span></button>' +
+        '<button type="button" class="btn btn-primary btn-sm" id="m-all-plus"' + (active.length ? '' : ' disabled') + '>+<span>Барлығына қосу</span></button></div></section>' +
         '<div class="filters m-filters"><div class="chips">' +
         [['all', 'Барлығы'], ['active', 'Тапсырып жатыр'], ['done', 'Аяқтағандар'], ['viol', 'Ереже бұзғандар']].map(function (f) {
           return '<button type="button" class="chip' + (filter === f[0] ? ' active' : '') + '" data-f="' + f[0] + '">' + f[1] + '</button>';
@@ -625,6 +630,32 @@
           : '<section class="card state"><h2>Әзірге ешкім жоқ</h2><p>Қатысушылар тестті бастағанда осы жерде бірден көрінеді.</p></section>');
 
       $('#m-refresh', root).addEventListener('click', function () { load(); });
+      $('#m-step', root).addEventListener('change', function () {
+        var v = parseInt(this.value, 10);
+        stepMin = v >= 1 && v <= 180 ? v : 5;
+        draw();
+      });
+      async function adjust(minutes, attemptId, who) {
+        var yes = await UI.modal({
+          icon: 'clock', tone: minutes > 0 ? 'accent' : 'warn',
+          title: (minutes > 0 ? '+' : '−') + Math.abs(minutes) + ' минут',
+          text: (attemptId ? who : 'Қазір тапсырып жатқан ' + active.length + ' адамның') + ' уақыты ' + Math.abs(minutes) + ' минутқа ' + (minutes > 0 ? 'ұзартылады.' : 'қысқартылады.') +
+            (minutes < 0 ? '\nУақыты бұдан аз қалғандардың тесті бірден аяқталады.' : ''),
+          buttons: [{ label: 'Иә, өзгерту', value: true, icon: 'check' }, { label: 'Жоқ', value: false, kind: 'btn-ghost', icon: 'x' }]
+        });
+        if (!yes) return;
+        var r = await call('adminAdjustTime', { minutes: minutes, attemptId: attemptId || '' }, { retries: 1 });
+        if (r && r.ok) { UI.toast('Уақыт өзгертілді: ' + r.changed + ' адам.'); load(); }
+        else if (r && r.code !== 'AUTH') UI.toast(API.errorText(r), 'err');
+      }
+      $('#m-all-plus', root).addEventListener('click', function () { adjust(stepMin, '', ''); });
+      $('#m-all-minus', root).addEventListener('click', function () { adjust(-stepMin, '', ''); });
+      $$('[data-adj]', root).forEach(function (b) {
+        b.addEventListener('click', function () {
+          var a = data.attempts.filter(function (x) { return x.id === b.getAttribute('data-id'); })[0];
+          adjust(+b.getAttribute('data-adj') * stepMin, a.id, a.name);
+        });
+      });
       $('#m-sb', root).addEventListener('change', function () { showSandbox = this.checked; draw(); });
       $$('[data-f]', root).forEach(function (b) { b.addEventListener('click', function () { filter = b.getAttribute('data-f'); draw(); }); });
       $$('[data-v]', root).forEach(function (b) {
@@ -679,6 +710,9 @@
       '<div class="field"><label for="s-helpText">Көмек мәтіні</label><p class="hint">Қатысушы сұрағы болса, кімге хабарласатынын жазыңыз.</p><textarea class="input" id="s-helpText" maxlength="300">' + esc(s.helpText) + '</textarea></div>' +
       chk('strictIin', 'ЖСН-ді қатаң тексеру (туған күні мен бақылау саны). Өшірілсе, тек 12 сан тексеріледі') +
       '</section>' +
+      '<section class="card mt"><h3>Кітап оқу</h3>' +
+      '<div class="field"><label for="s-readUntil">Кітап оқу мерзімі</label><p class="hint">Осы уақыттан бастап сайттағы кітап ашылмайды. «Оқып бітірдім» батырмасы жұмыс істей береді. Бос қалдырсаңыз — шектеусіз.</p>' +
+      '<input class="input" id="s-readUntil" type="datetime-local" value="' + toLocalInput(s.readUntil) + '"></div></section>' +
       '<section class="card mt"><h3>Тест</h3>' +
       chk('readRequiredBeforeTest', '«Оқып бітірдім» басылмай тест ашылмайды') +
       '<div class="grid-2">' + numf('questionCount', 'Сұрақ саны', 1, 200) + numf('testDurationMin', 'Тест уақыты (минут)', 1, 180) +
@@ -703,7 +737,8 @@
         graceMinutes: +$('#s-graceMinutes').value,
         maxViolations: +$('#s-maxViolations').value,
         testStart: $('#s-testStart').value,
-        testEnd: $('#s-testEnd').value
+        testEnd: $('#s-testEnd').value,
+        readUntil: $('#s-readUntil').value
       };
       if (!patch.contestTitle) { UI.toast('Байқау атауын жазыңыз.', 'err'); return; }
       UI.setBusy(this, true, 'Сақтап жатырмыз…');

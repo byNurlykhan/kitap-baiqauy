@@ -234,6 +234,23 @@
     }).join('') + '</ol>';
   }
 
+  /* Кітап оқу мерзімі (баптаулардағы readUntil). Кілт мүлде жоқ болса (ескі кэш) — 12.12.2026 00:00 (Қазақстан уақыты). */
+  var DEFAULT_READ_UNTIL = Date.parse('2026-12-12T00:00:00+05:00');
+  function readUntil() {
+    var c = cfg();
+    if (!Object.prototype.hasOwnProperty.call(c, 'readUntil')) return DEFAULT_READ_UNTIL;
+    var v = c.readUntil;
+    if (typeof v === 'number') return v;
+    if (typeof v === 'string' && v) { var t = Date.parse(v); return isNaN(t) ? null : t; }
+    return null;
+  }
+  function readingClosed() { var t = readUntil(); return !!t && Date.now() >= t; }
+  function fmtDay(ms) {
+    var d = new Date(ms);
+    var months = ['қаңтар', 'ақпан', 'наурыз', 'сәуір', 'мамыр', 'маусым', 'шілде', 'тамыз', 'қыркүйек', 'қазан', 'қараша', 'желтоқсан'];
+    return d.getDate() + ' ' + months[d.getMonth()] + ', ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+
   function nextAction(u) {
     var b = currentBook(u);
     var bh = 'book.html' + (b.bookId ? '?id=' + encodeURIComponent(b.bookId) : '');
@@ -686,17 +703,26 @@
       var target = epub ? '' : ' target="_blank" rel="noopener"';
       var openIcon = epub ? 'book' : 'external';
       var actions = '';
+      var closed = readingClosed();
+      var until = readUntil();
+      if (closed) {
+        hasUrl = false;
+      }
+      var closedNote = closed
+        ? '<div class="alert alert-warn">' + icon('lock') + '<span>Сайттағы кітапты оқу мерзімі ' + fmtDay(until) + ' аяқталды.</span></div>'
+        : (until ? '<p class="muted read-until">' + icon('clock') + '<span>Кітапты сайтта ' + fmtDay(until) + ' дейін оқуға болады.</span></p>' : '');
       if (u.readFinishedAt) {
         actions =
           '<div class="alert alert-ok">' + icon('check') + '<span>Жарайсыз! Сіз кітапты оқып бітірдіңіз.</span></div>' +
           '<a class="btn btn-primary btn-xl" href="test.html">' + icon('test') + '<span>Тестке өту</span></a>' +
-          (hasUrl ? '<a class="btn btn-ghost" id="read-btn" href="' + href + '"' + target + '>' + icon(openIcon) + '<span>Кітапты қайта ашу</span></a>' : '');
+          (hasUrl ? '<a class="btn btn-ghost" id="read-btn" href="' + href + '"' + target + '>' + icon(openIcon) + '<span>Кітапты қайта ашу</span></a>' : '') + closedNote;
       } else {
         actions =
           (hasUrl
             ? '<a class="btn btn-primary btn-xl" id="read-btn" href="' + href + '"' + target + '>' + icon(openIcon) + '<span>' + (u.bookOpenedAt ? 'Оқуды жалғастыру' : 'Кітапты оқу') + '</span></a>' +
               '<p class="muted">' + (epub ? 'Кітап осы сайттың ішінде ашылады. Тоқтаған жеріңіз сақталады.' : 'Кітап жаңа бетте ашылады. Оқып болған соң осы бетке оралыңыз.') + '</p>'
-            : '<div class="alert alert-warn">' + icon('info') + '<span>Кітап әлі қосылмаған. Сәл кейінірек кіріңіз.</span></div>') +
+            : (closed ? '' : '<div class="alert alert-warn">' + icon('info') + '<span>Кітап әлі қосылмаған. Сәл кейінірек кіріңіз.</span></div>')) +
+          closedNote +
           '<button type="button" class="btn btn-secondary" id="finish-btn">' + icon('check') + '<span>Оқып бітірдім</span></button>';
       }
       root.innerHTML =
@@ -896,7 +922,7 @@
     function onVisibility() {
       if (!G.on) return;
       if (document.hidden) { shield(true); violation('hidden'); }
-      else shield(false);
+      else { shield(false); syncDeadline(); }
     }
     function onBlur() {
       if (!G.on) return;
@@ -1014,12 +1040,38 @@
       window.addEventListener('beforeunload', guard);
       renderQ();
       guardOn();
+      scheduleSync();
       if (r.violations && r.maxViolations) UI.toast('Ереже бұзу: ' + r.violations + '/' + r.maxViolations);
       timerId = setInterval(tick, 1000);
       if (r.resumed) UI.toast('Тест тоқтаған жерінен жалғасты.');
     }
 
     function guard(e) { if (T && !submitting) { e.preventDefault(); e.returnValue = ''; } }
+
+    /* Ұйымдастырушы уақыт қосса немесе азайтса, жаңа мерзімді серверден аламыз:
+       2,5–3,5 минут сайын (4000 адам бір мезетте сұрамауы үшін аралық кездейсоқ), бетке оралғанда және уақыт бітерде. */
+    var syncTimer = null;
+    async function syncDeadline() {
+      if (!T) return false;
+      var payload = auth();
+      payload.attemptId = T.attemptId;
+      var r = await API.call('testSync', payload, { retries: 1, silent: true });
+      if (!T || !r || !r.ok || !r.deadline) return false;
+      T.skew = r.serverNow - Date.now();
+      var diff = r.deadline - T.deadline;
+      if (Math.abs(diff) >= 1000) {
+        T.deadline = r.deadline;
+        var mins = Math.round(diff / 60000);
+        UI.toast('Ұйымдастырушы уақытты өзгертті: ' + (mins > 0 ? '+' : '') + mins + ' мин');
+        tick();
+        return true;
+      }
+      return false;
+    }
+    function scheduleSync() {
+      clearTimeout(syncTimer);
+      syncTimer = setTimeout(function () { syncDeadline().then(function () { if (T) scheduleSync(); }); }, 150000 + Math.random() * 60000);
+    }
     function left() { return T ? T.deadline - (Date.now() + T.skew) : 0; }
 
     function tick() {
@@ -1033,9 +1085,16 @@
         box.classList.toggle('warn', s <= 120 && s > 30);
         box.classList.toggle('danger', s <= 30);
       }
-      if (ms <= 0) {
+      if (ms <= 0 && !T.checking) {
+        // Уақыт бітті: алдымен ұйымдастырушы уақыт қоспағанын тексереміз
+        T.checking = true;
         clearInterval(timerId);
-        submit(T.attemptId, T.answers, true);
+        syncDeadline().then(function () {
+          if (!T) return;
+          T.checking = false;
+          if (left() > 1000) { timerId = setInterval(tick, 1000); tick(); }
+          else submit(T.attemptId, T.answers, true);
+        });
       }
     }
 
@@ -1104,6 +1163,7 @@
       if (submitting) return;
       submitting = true;
       clearInterval(timerId);
+      clearTimeout(syncTimer);
       guardOff();
       root.innerHTML = pill + '<section class="card state"><div class="state-icon tone-accent">' + icon('clock') + '</div>' +
         '<h1>' + (timeUp ? 'Уақыт бітті' : 'Жауаптар жіберілуде') + '</h1><p>Нәтиже есептеліп жатыр. Бетті жаппаңыз.</p></section>';
